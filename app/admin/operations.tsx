@@ -104,6 +104,7 @@ export function Operations() {
               "Disputes",
               "Reviews",
               "Products",
+              "Categories",
               "Content",
               "Activity",
             ].map((t) => (
@@ -141,6 +142,11 @@ export function Operations() {
                   {Object.entries({
                     "Demo merchandise value": money(data.gmv),
                     Orders: data.orders,
+                    "Checkout starts · 30 days": data.conversion.started,
+                    "Checkout completion · 30 days": data.conversion.started
+                      ? (100 * data.conversion.completed / data.conversion.started).toFixed(1) + "%"
+                      : "No checkouts",
+                    "Incomplete checkouts · 30 days": data.conversion.started - data.conversion.completed,
                     "Cancellation rate": ((100 * data.cancelled) / Math.max(data.orders,1)).toFixed(1) + "%",
                     "Orders with received returns": ((100 * data.returnedOrders) /
                       Math.max(data.orders - data.cancelled,1)).toFixed(1) + "%",
@@ -515,6 +521,20 @@ export function Operations() {
                   ))}
               </>
             )}
+            {tab === "Categories" && (
+              <section>
+                <h3>Catalog categories</h3>
+                <p>Publish a new category or edit the suggested specification fields. Pausing stops new listings. Existing orders and listings keep their category.</p>
+                {controls("department",{},["Save category"],<>
+                  <label>Category name<input name="department" required maxLength={50}/></label>
+                  <label>Suggested attributes<input name="attributes" placeholder="Material, Fit, Size guide" maxLength={300}/></label>
+                  <label><input name="visible" type="checkbox" defaultChecked/> Allow new submissions</label>
+                </>,false)}
+                {data.departments.map((row) => (
+                  <p key={row.name}><b>{row.name}</b> · {row.visible ? "Enabled" : "Paused"} · {row.attributes}</p>
+                ))}
+              </section>
+            )}
             {tab === "Reviews" &&
               data.reviews.map((r) => (
                 <section key={r.id}>
@@ -522,6 +542,8 @@ export function Operations() {
                     {r.product} · {r.rating}/5
                   </b>
                   <p>{r.body}</p>
+                  {r.photo && <img width={120} src={r.photo} alt="Buyer attachment"/>}
+                  {r.reports && <p>Reports · {r.reports}</p>}
                   <p>{r.reason}</p>
                   {controls("review", { sku: r.id }, [
                     r.reason ? "Restore" : "Hide",

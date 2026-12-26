@@ -426,12 +426,18 @@ function Fulfillment({ reference }: { reference: string }) {
   );
 }
 
+import { categoryList } from "./orders";
 function NewListing({ reload }: { reload: () => Promise<void> }) {
   const [busy, setBusy] = useState(false);
   const [status, setStatus] = useState("");
   const [entries, setEntries] = useState<
     Awaited<ReturnType<typeof mySubmissions>>
   >([]);
+  const [categories,setCategories] = useState<Awaited<ReturnType<typeof categoryList>>>([]);
+  const [categoryName,setCategoryName] = useState("");
+  useEffect(() => {
+    categoryList().then(setCategories).catch(() => setStatus("Unable to load categories."));
+  }, []);
   const [revision, setRevision] = useState<number>();
   const draft = entries.find((row) => row.id === revision);
   async function load() {
@@ -495,6 +501,12 @@ function NewListing({ reload }: { reload: () => Promise<void> }) {
               maxLength={90}
             />
           </label>
+          <label>Product video (optional MP4, up to 5 MB)
+            <input type="file" name="clip" accept="video/mp4"/>
+          </label>
+          <label>Second angle (optional, up to 800 KB)
+            <input type="file" name="extra" accept="image/jpeg,image/png,image/webp"/>
+          </label>
           <label>
             Variant (optional)
             <input
@@ -514,15 +526,21 @@ function NewListing({ reload }: { reload: () => Promise<void> }) {
             <select
               className="block w-full border p-2"
               name="category"
+              onChange={(e)=>setCategoryName(e.target.value)}
               defaultValue={draft?.category}
             >
-              {[...new Set(seeds.map((p) => p.category))].map((c) => (
+              {(categories.length ? categories.map((c) => c.name) : [...new Set(seeds.map((p) => p.category))]).map((c) => (
                 <option key={c}>{c}</option>
               ))}
             </select>
           </label>
           <fieldset className="space-y-2 rounded-lg border p-3">
             <legend>Product details (optional)</legend>
+            {categories.map((row) =>
+              row.name === (categoryName || draft?.category || categories[0]?.name) && row.attributes ? (
+                <p key={row.name}>Include these details in specifications: {row.attributes}</p>
+              ) : null,
+            )}
             <label>
               Brand
               <input name="brand" defaultValue={draft?.brand} maxLength={60}/>

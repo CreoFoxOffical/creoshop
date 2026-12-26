@@ -17,6 +17,85 @@ async function verify(page: Page) {
 import { execFileSync } from "node:child_process";
 import { test, expect } from "@playwright/test";
 test.use({ channel: "msedge" });
+test("customer invitations and one-time delivery gifts", async ({page,browser})=>{
+  async function create(page: Page) {
+      const email = crypto.randomUUID() + "@example.com";
+      await page.goto("/");
+      const account = page.getByRole("button", { name: "Account", exact: true });
+      await account.click();
+      await page.getByText("Create account").click();
+      await page.getByLabel("Email", { exact: true }).fill(email);
+      await page.getByLabel("Password", { exact: true }).fill("sample-password");
+      await page.getByText("Register", { exact: true }).click();
+      await verify(page);
+    
+    await page.getByText("Rewards and referrals").click();
+    const code = await page.locator("code").first().innerText();
+    return {email,code};
+  }
+  const inviter = await create(page);
+  const second = await browser.newPage();
+  try {
+    await create(second);
+    await second.getByLabel("Invitation code").fill(inviter.code);
+    await second.getByText("Accept invitation").click();
+    await expect(second.getByText("Invitation accepted.")).toBeVisible();
+    await expect(second.getByText(/100 points .* 1 delivery/)).toBeVisible();
+    await second.locator('input[name="value"][type="email"]').fill(inviter.email);
+    await second.getByText("Gift one delivery pass").click();
+    await expect(second.getByText("Pass sent.")).toBeVisible();
+    await expect(second.getByText(/0 points .* 0 delivery/)).toBeVisible();
+    await page.getByText("Rewards and referrals").click();
+    await page.getByText("Rewards and referrals").click();
+    await expect(page.getByText(/100 points .* 1 delivery/)).toBeVisible();
+  } finally {await second.close();}
+});
+
+test("mobile access, privacy settings and account removal", async ({ page }) => {
+  const email = crypto.randomUUID() + "@example.com";
+  await page.goto("/");
+  const account = page.getByRole("button", { name: "Account", exact: true });
+  await account.click();
+  await page.getByText("Create account").click();
+  await page.getByLabel("Email", { exact: true }).fill(email);
+  await page.getByLabel("Password", { exact: true }).fill("sample-password");
+  await page.getByText("Register", { exact: true }).click();
+  await verify(page);
+  const sms = ".data/sms-" + process.env.VISTORA_RUN + ".json";
+  async function phoneCode() {
+    await page.locator('input[name="phone"]').last().fill("9876543210");
+    await page.getByText("Send mobile code").click();
+    await expect(page.locator('[name="otp"]')).toBeVisible();
+    const code = JSON.parse(readFileSync(sms,"utf8")).message.match(/[0-9]{6}/)[0];
+    unlinkSync(sms);
+    await page.locator('[name="otp"]').fill(code);
+    await page.getByText("Confirm mobile code").click();
+  }
+  await page.getByText("Mobile sign-in", {exact:true}).click();
+  await phoneCode();
+  await expect(page.getByText(/Linked phone ending/)).toBeVisible();
+  await page.getByText("Privacy and notifications").click();
+  await page.locator('input[name="history"]').uncheck();
+  await page.getByText("Save preferences").click();
+  await expect(page.getByText("Preferences saved.")).toBeVisible();
+  await page.getByText("Sign out", {exact:true}).click();
+  await page.getByText("Sign in with mobile", {exact:true}).click();
+  await phoneCode();
+  await expect(page.getByText(email,{exact:true})).toBeVisible();
+  await page.getByText("Privacy and notifications").click();
+  await expect(page.locator('input[name="history"]')).not.toBeChecked();
+  await page.getByText("Delete personal account").click();
+  await page.getByText("Send confirmation email").click();
+  await expect(page.getByText("Check your email for your code.")).toBeVisible();
+  const file = ".data/mail-" + process.env.VISTORA_RUN + ".json";
+  const code = JSON.parse(readFileSync(file,"utf8")).text.match(/[0-9]{6}/)[0];
+  unlinkSync(file);
+  await page.locator('[name="eraseCode"]').fill(code);
+  await page.locator('[name="confirmation"]').fill("DELETE");
+  await page.getByText("Delete my account permanently").click();
+  await expect(page.getByText("Create account")).toBeVisible();
+});
+
 test("verified Plus benefits survive refresh and end on cancellation",async ({page})=>{
   await page.goto("/");
   const account=page.getByRole("button",{name:"Account",exact:true});
@@ -61,6 +140,9 @@ test("guest shopping", async ({ page, browser }) => {
   })) {
     await page.locator('input[name="' + name + '"]').fill(value);
   }
+  await page.getByText("Business billing details").click();
+  await page.getByLabel("Business name", {exact:true}).fill("Example Studio");
+  await page.getByLabel("GSTIN", {exact:true}).fill("27ABCDE1234F1Z0");
   const pin = page.locator('input[name="PIN"]');
   await pin.fill("000000");
   await expect(page.getByText("Place demo order")).toBeDisabled();
@@ -80,6 +162,7 @@ test("guest shopping", async ({ page, browser }) => {
   await page.getByText("View receipt").first().click();
   const receipt = await popup;
   await expect(receipt.getByText("Express delivery")).toBeVisible();
+  await expect(receipt.getByText("GSTIN 27ABCDE1234F1Z0")).toBeVisible();
   await expect(
     receipt.getByText(total.replace("Total ", ""), { exact: true }),
   ).toBeVisible();
@@ -689,6 +772,7 @@ test("seller offer reaches buyers", async ({ page, browser }) => {
   await buyer
     .getByLabel("Public review")
     .fill("Comfortable watch with a clear dial");
+  await buyer.locator('[name="reviewPhoto"]').setInputFiles("public/0.webp");
   await buyer.getByText("Publish review").click();
   await expect(buyer.getByText("Review published")).toBeVisible();
   const reader = await browser.newPage();
@@ -696,6 +780,7 @@ test("seller offer reaches buyers", async ({ page, browser }) => {
   await expect(reader.locator("article").first()).toContainText("4 (1)");
   await reader.locator("article .card").first().click();
   await expect(reader.getByText(/Verified purchase/)).toBeVisible();
+  await expect(reader.getByAltText("Customer review photo")).toBeVisible();
   await expect(
     reader.getByText("Comfortable watch with a clear dial"),
   ).toBeVisible();
@@ -823,6 +908,23 @@ test("seller offer reaches buyers", async ({ page, browser }) => {
   await page.getByLabel("Add units").fill("4");
   await page.getByText("Update inventory").click();
   await expect(page.getByText(/In stock.*7 available/)).toBeVisible();
+  await page.getByText("Stock movement history").click();
+  await expect(page.getByText(/3 .* 7 units/)).toBeVisible();
+  await page.getByText("Bulk stock and price updates").click();
+  const csv = decodeURIComponent((await page.getByText("Download inventory CSV").getAttribute("href"))!.split(",").slice(1).join(","));
+  const inventoryFile = page.locator('input[accept=".csv,text/csv"]');
+  const upload = async (text: string) => {
+    await inventoryFile.setInputFiles({name:"stock.csv",mimeType:"text/csv",buffer:Buffer.from(text)});
+    await page.getByText("Apply inventory file").click();
+  };
+  await upload(csv + "\n" + csv.split("\n")[1]);
+  await expect(page.getByText(/duplicate SKUs/)).toBeVisible();
+  await upload(csv.replace(/,7,(\d+)$/, ",8,$1"));
+  await expect(page.getByText(/8 available/)).toBeVisible();
+  await page.getByText("Refresh stock").click();
+  const updatedCsv = decodeURIComponent((await page.getByText("Download inventory CSV").getAttribute("href"))!.split(",").slice(1).join(","));
+  await upload(updatedCsv.replace(/,8,(\d+)$/, ",7,$1"));
+  await expect(page.getByText("Inventory import complete.")).toBeVisible();
   await page.getByText("Listings", { exact: true }).click();
   await expect(item.locator('[name="stock"]')).toHaveValue("7");
   await page.getByText("Add product", { exact: true }).click();
@@ -921,6 +1023,11 @@ test("seller offer reaches buyers", async ({ page, browser }) => {
   await expect(
     admin.getByText(/Pickup was completed successfully/),
   ).toBeVisible();
+  await admin.getByRole("button", { name: "Categories", exact: true }).click();
+  await admin.getByLabel("Category name").fill("Pet supplies");
+  await admin.getByLabel("Suggested attributes").fill("Breed, Age range");
+  await admin.getByText("Save category").click();
+  await expect(admin.getByText(/Pet supplies .* Enabled/)).toBeVisible();
   await admin.getByRole("button", { name: "Content", exact: true }).click();
   await admin.getByText(/Banner 1 .* Empty/).click();
   const campaign = admin.locator("form").filter({has: admin.locator('input[name="position"]')}).first();
@@ -1023,6 +1130,7 @@ test("seller offer reaches buyers", async ({ page, browser }) => {
   await form
     .getByLabel("Description")
     .fill("An easy to read sports timer with a digital display");
+  await form.locator('[name="extra"]').setInputFiles("public/1.webp");
   await form.getByLabel("Product photo").setInputFiles("public/0.webp");
   await form.getByText("Submit for review").click();
   await expect(page.getByText("Pending", { exact: true })).toBeVisible();
@@ -1106,6 +1214,8 @@ test("seller offer reaches buyers", async ({ page, browser }) => {
     .toBeGreaterThan(0);
   await card.click();
   await expect(buyer).toHaveURL(/product=\d+/);
+  await buyer.getByLabel("Show second angle").click();
+  await expect(buyer.getByLabel("Show second angle")).toHaveAttribute("aria-pressed","true");
   await buyer.reload();
   await expect(
     buyer.getByRole("dialog", { name: "Product details" }),

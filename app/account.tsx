@@ -1,8 +1,10 @@
 import { customerProfile, saveProfile } from "./orders";
 import { accountSessions } from "./orders";
 import { useEffect } from "react";
+import { Rewards } from "./rewards";
 import { sendCode, confirmCode, verifiedCustomer } from "./orders";
 import { useState } from "react";
+import { OtherAccess, Privacy } from "./identity";
 import { requestReset, resetPassword, authenticate, signOut } from "./orders";
 function Sessions() {
   const [sessions, setSessions] = useState<Awaited<ReturnType<typeof accountSessions>>>([]);
@@ -70,6 +72,9 @@ export function Account({
         <p>{email}</p>
         <Profile key={"profile:" + email} />
         <Verification key={email} changed={changed} />
+        <OtherAccess key={"mobile:" + email} login={false} changed={changed}/>
+        <Rewards key={"rewards:" + email}/>
+        <Privacy key={"privacy:" + email} changed={changed}/>
         <Sessions key={"sessions:" + email} />
         <button
           onClick={async () => {
@@ -82,6 +87,7 @@ export function Account({
       </>
     );
   return (
+    <>
     <form
       className="checkout"
       onSubmit={async (e) => {
@@ -147,6 +153,8 @@ export function Account({
         {register ? "Already registered? Sign in" : "Create account"}
       </button>
     </form>
+    {!register && <OtherAccess login changed={changed}/>}
+    </>
   );
 }
 

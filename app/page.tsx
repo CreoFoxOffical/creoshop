@@ -93,6 +93,7 @@ export default function Store() {
     window.history.replaceState(null, "", url);
   }
   const [active, setActive] = useState(0);
+  const [alternate, setAlternate] = useState<number | null>(null);
   const [waiting, setWaiting] = useState<number[]>([]);
   const [prices, setPrices] = useState<Record<number, number>>({});
   const [saved, setSaved] = useState<number[]>([]);
@@ -103,7 +104,7 @@ export default function Store() {
   const dialog = useRef<HTMLDialogElement>(null);
   const listing = useRef<HTMLElement>(null);
   const [products, setProducts] = useState(() =>
-    initialProducts.map((p) => ({ ...p, stock: 99, family: "", option: "" })),
+    initialProducts.map((p) => ({ ...p, stock: 99, gallery: false, family: "", option: "" })),
   );
   const [zones, setZones] = useState<
     Awaited<ReturnType<typeof storefront>>["zones"]
@@ -337,6 +338,7 @@ export default function Store() {
   const { label, title, subtitle, category, photo, campaign } = banners[current];
   const collection = live.find((entry) => section === "Collection " + entry.position);
   const product = products[active];
+  const second = product.gallery && alternate === active;
   const options = product.family
     ? products
         .map((item, id) => ({ ...item, id }))
@@ -349,9 +351,15 @@ export default function Store() {
   const [facet, setFacet] = useState("");
   const [attribute, setAttribute] = useState("");
   const rank = searchCatalog(query);
+  const bundled = "paired" in product && Array.isArray(product.paired)
+    ? product.paired.filter((sku:number) => {
+        const other = products[sku];
+        return other && other.stock > 0 && !("restricted" in other && other.restricted);
+      }) as number[]
+    : [];
   const suggestions = products
     .map((item, id) => ({ ...item, id }))
-    .filter((item) => item.id !== active && item.stock > 0 &&
+    .filter((item) => item.id !== active && item.stock > 0 && !bundled.includes(item.id) &&
       !("restricted" in item && item.restricted) &&
       (!product.family || item.family !== product.family))
     .sort((a,b) => Number(b.category === product.category) - Number(a.category === product.category)
@@ -399,6 +407,8 @@ export default function Store() {
     shown.sort((a,b) => rank(b) - rank(a));
   if (section === "Similar photos" && !query.trim() && sort === "Featured")
     shown.sort((a, b) => matches.indexOf(a.id) - matches.indexOf(b.id));
+  if (sort === "Most popular") shown.sort((a,b) =>
+    Number("sales" in b ? b.sales : 0) - Number("sales" in a ? a.sales : 0));
   if (sort === "Most reviewed") shown.sort((a,b) => b.reviews - a.reviews);
   if (sort === "Highest price") shown.sort((a,b) => b.price - a.price);
   if (section === "Recently viewed" && !query.trim() && sort === "Featured")
@@ -548,7 +558,7 @@ export default function Store() {
                 value={sort}
                 onChange={(e) => setSort(e.target.value)}
               >
-                {["Featured", "Lowest price", "Highest price", "Highest rated", "Most reviewed"].map((s) => (
+                {["Featured", "Lowest price", "Highest price", "Highest rated", "Most reviewed", "Most popular"].map((s) => (
                   <option key={s}>
                     {s === "Featured" && section === "Similar photos" && !query.trim()
                       ? "Closest match"
@@ -920,7 +930,27 @@ export default function Store() {
           )}
           {panel === "Product details" && (
             <>
-              <ProductImage key={active} src={imageFor(active)} name={product.name} />
+              <ProductImage key={active+"-"+second}
+                src={imageFor(active) + (second ? "?alternate=1" : "")} name={product.name}/>
+              {"video" in product && product.video && (
+                <details>
+                  <summary className="cursor-pointer font-semibold">Watch product video</summary>
+                  <video key={active} className="w-full rounded-xl" controls playsInline preload="none"
+                    src={imageFor(active)+"?clip=1"} aria-label="Product demonstration"/>
+                </details>
+              )}
+              {product.gallery && (
+                <div className="flex gap-3">
+                  {[false,true].map((alt) => (
+                    <button key={Number(alt)} aria-pressed={!!second===alt}
+                      aria-label={alt?"Show second angle":"Show primary photo"}
+                      className="rounded-lg border p-1 aria-pressed:border-blue-600"
+                      onClick={()=>setAlternate(alt?active:null)}>
+                      <img width={56} src={imageFor(active)+(alt?"?alternate=1":"")} alt=""/>
+                    </button>
+                  ))}
+                </div>
+              )}
               <h3>
                 {product.name} · {money(product.price)}
               </h3>
@@ -1042,6 +1072,21 @@ export default function Store() {
                 signedIn={!!email}
               />
               <ProductReviews key={active} sku={active} />
+              {bundled.length > 0 && (
+                <section className="my-4 border-t pt-4">
+                  <h3>Frequently bought together</h3>
+                  {bundled.map((sku) => (
+                    <div key={sku} className="flex gap-2 py-2">
+                      <button onClick={()=>viewProduct(sku)} className="min-w-0 flex-1 text-left">
+                        <img width={50} src={imageFor(sku)} alt=""/>
+                        {products[sku].name} · {money(products[sku].price)}
+                      </button>
+                      <button disabled={bag[sku]>=products[sku].stock}
+                        onClick={()=>edit({id:sku,action:"add"})}>Add</button>
+                    </div>
+                  ))}
+                </section>
+              )}
               {suggestions.length > 0 && (
                 <section className="mt-6 border-t pt-4">
                   <h3>You may also like</h3>

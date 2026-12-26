@@ -1,6 +1,6 @@
 import { sellerReviews, replyToReview } from "./orders";
 import { useState, useEffect } from "react";
-import { postReview, productReviews } from "./orders";
+import { postReview, productReviews, reviewFeedback } from "./orders";
 
 export function ReviewForm({
   id,
@@ -29,6 +29,7 @@ export function ReviewForm({
             sku,
             Number(data.get("rating")),
             String(data.get("body")),
+            data.get("reviewPhoto") as File,
           );
           if (!ok)
             setError(
@@ -71,6 +72,9 @@ export function ReviewForm({
           maxLength={600}
         />
       </label>
+      <label>Review photo (optional, up to 800 KB)
+        <input type="file" name="reviewPhoto" accept="image/jpeg,image/png,image/webp"/>
+      </label>
       {error && <p role="alert">{error}</p>}
       <button disabled={busy} className="primary">
         Publish review
@@ -82,6 +86,34 @@ export function ReviewForm({
   );
 }
 
+function Feedback({id,count}:{id:number;count:number}) {
+  const [note,setNote]=useState("");
+  const [votes,setVotes]=useState(count);
+  const [pending,setPending]=useState(false);
+  async function send(reason:string) {
+    setPending(true);
+    try {
+      const result=await reviewFeedback(id,reason);
+      setNote(result);
+      if (result==="Thanks for voting.") setVotes((n)=>n+1);
+    } catch {setNote("Unable to save feedback.");}
+    finally {setPending(false);}
+  }
+  return <>
+    <button disabled={pending} type="button" onClick={()=>send("")}>Helpful ({votes})</button>
+    <details>
+      <summary className="cursor-pointer text-sm">Report review</summary>
+      <form className="checkout" onSubmit={(e)=>{
+        e.preventDefault();
+        void send(String(new FormData(e.currentTarget).get("reason")));
+      }}>
+        <label>Report reason<input name="reason" pattern=".*\S.*" required maxLength={200}/></label>
+        <button disabled={pending}>Send report</button>
+      </form>
+    </details>
+    {note && <p role="status">{note}</p>}
+  </>;
+}
 export function ProductReviews({ sku }: { sku: number }) {
   const [reviews, setReviews] =
     useState<Awaited<ReturnType<typeof productReviews>>>();
@@ -164,6 +196,8 @@ export function ProductReviews({ sku }: { sku: number }) {
             <div key={index} className="space-y-1">
               <b>{review.rating} / 5 · Verified purchase</b>
               <p className="break-words">{review.body}</p>
+              {review.photo && <img width={130} src={review.photo} alt="Customer review photo"/>}
+              <Feedback key={review.id} id={review.id} count={review.helpful}/>
               {review.reply && (
                 <div className="border-l-2 border-blue-600 pl-3">
                   <b>Seller response</b>

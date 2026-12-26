@@ -6,6 +6,7 @@ import { BuyAgain, type ReorderProps } from "./buy-again";
 import { ReviewForm } from "./reviews";
 import { deliveryStages } from "./catalog";
 import { ReturnPanel } from "./returns";
+import { rewards, checkoutStart } from "./orders";
 import { useState, useEffect } from "react";
 import { money, products as initialProducts, type Bag } from "./catalog";
 import { cancelOrder } from "./orders";
@@ -72,6 +73,16 @@ export function Checkout({
   const [error, setError] = useState("");
   const [pending, setPending] = useState(false);
   const [id] = useState(() => crypto.randomUUID());
+  const [passes, setPasses] = useState(0);
+  const [usePass, setUsePass] = useState(false);
+  useEffect(() => {
+    let current = true;
+    void checkoutStart(id).catch(() => {});
+    if (customer) rewards().then((data) => {
+      if (current) setPasses(data?.available ?? 0);
+    }).catch(() => {});
+    return () => {current=false;};
+  }, [customer,id]);
   const total = products.reduce(
     (sum, p, i) => sum + p.price * (bag[i] || 0),
     0,
@@ -79,6 +90,7 @@ export function Checkout({
   const options = deliveryOptions(pin, total - saving, zones, member);
   const selectedRate =
     options.find((rate) => rate.method === method) ?? options[0];
+  const fee = usePass && passes && selectedRate?.fee ? 0 : selectedRate?.fee;
   return (
     <form
       className="checkout"
@@ -276,6 +288,13 @@ export function Checkout({
             <b>{rate.fee ? money(rate.fee) : "Free"}</b>
           </label>
         ))}
+        {passes > 0 && !!selectedRate?.fee && (
+          <label className="flex gap-2 items-center">
+            <input style={{width:"auto"}} name="pass" type="checkbox" value="yes"
+              checked={usePass} onChange={(e) => setUsePass(e.target.checked)}/>
+            Use one delivery pass to save {money(selectedRate.fee)}
+          </label>
+        )}
         <input
           type="hidden"
           name="deliveryFee"
@@ -286,6 +305,12 @@ export function Checkout({
           discounts.
         </p>
       </fieldset>
+      <details className="rounded-xl border p-3">
+        <summary className="cursor-pointer font-semibold">Business billing details</summary>
+        <p>Use sample information for demo receipts. Enter both fields or leave both blank.</p>
+        <label>Business name<input name="companyName" maxLength={120}/></label>
+        <label>GSTIN<input name="companyGst" maxLength={15} className="uppercase"/></label>
+      </details>
       <fieldset className="space-y-3 border-b pb-4">
         <label className="flex items-center gap-2">
           <input style={{ width: "auto" }} type="checkbox" name="gift"
@@ -307,9 +332,9 @@ export function Checkout({
         )}
       </fieldset>
       <div className="flex justify-between">
-        Delivery <b>{selectedRate ? money(selectedRate.fee) : "Enter PIN"}</b>
+        Delivery <b>{selectedRate ? money(fee ?? 0) : "Enter PIN"}</b>
       </div>
-      <h3>Total {money(total - saving + (selectedRate?.fee ?? 0))}</h3>
+      <h3>Total {money(total - saving + (fee ?? 0))}</h3>
       {error && <p role="alert">{error}</p>}
       <button
         className="primary"
@@ -441,6 +466,8 @@ export function History({
               Coupon {order.coupon} saved {money(order.discount)}
             </p>
           )}
+          {order.business && <p>Business billing · {order.business.name} · GSTIN {order.business.gst}</p>}
+          {order.passUsed && <p>Delivery pass applied</p>}
           {order.delivery && (
             <p>
               {order.delivery.method} delivery � {money(order.delivery.fee)} �

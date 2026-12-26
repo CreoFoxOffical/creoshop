@@ -38,6 +38,11 @@ function db() {
     );
     database.exec(`PRAGMA busy_timeout=5000;
  PRAGMA journal_mode=WAL;
+ CREATE TABLE IF NOT EXISTS invitations(email TEXT PRIMARY KEY,code TEXT UNIQUE);
+ CREATE TABLE IF NOT EXISTS referrals(email TEXT PRIMARY KEY, invitedBy TEXT);
+ CREATE TABLE IF NOT EXISTS deliveryGifts(sender TEXT, request TEXT,recipient TEXT,created TEXT,PRIMARY KEY(sender,request));
+ CREATE TABLE IF NOT EXISTS checkoutVisits(id TEXT PRIMARY KEY,owner TEXT,started INTEGER,completed INTEGER);
+ CREATE INDEX IF NOT EXISTS checkoutWindow ON checkoutVisits(started);
  CREATE TABLE IF NOT EXISTS memberships(email TEXT PRIMARY KEY,joined TEXT NOT NULL);
  CREATE TABLE IF NOT EXISTS zones(prefix TEXT PRIMARY KEY,standard INTEGER,threshold INTEGER,express INTEGER,days INTEGER,enabled INTEGER);
  CREATE TABLE IF NOT EXISTS merchants(email TEXT PRIMARY KEY,shop TEXT,contact TEXT,pickup TEXT,pin TEXT,registration TEXT,state TEXT,note TEXT,updated TEXT);
@@ -66,10 +71,29 @@ function db() {
  CREATE TABLE IF NOT EXISTS productDetails(
  submission INTEGER PRIMARY KEY,sku INTEGER UNIQUE,brand TEXT NOT NULL,
  kind TEXT NOT NULL,colour TEXT NOT NULL,warranty TEXT NOT NULL,specifications TEXT NOT NULL);
+ CREATE TABLE IF NOT EXISTS departments(name TEXT PRIMARY KEY COLLATE NOCASE,attributes TEXT NOT NULL,visible INTEGER NOT NULL);
+ CREATE TABLE IF NOT EXISTS videos(submission INTEGER PRIMARY KEY,sku INTEGER UNIQUE,clip BLOB NOT NULL);
+
+ CREATE TABLE IF NOT EXISTS galleries(submission INTEGER PRIMARY KEY,sku INTEGER UNIQUE,photo BLOB NOT NULL);
+ CREATE TABLE IF NOT EXISTS reviewMedia(orderId TEXT,sku INTEGER,photo BLOB,PRIMARY KEY(orderId,sku));
+ CREATE TABLE IF NOT EXISTS reviewVotes(review INTEGER,email TEXT,PRIMARY KEY(review,email));
+ CREATE TABLE IF NOT EXISTS reviewReports(review INTEGER,email TEXT,reason TEXT,PRIMARY KEY(review,email));
  CREATE TABLE IF NOT EXISTS variants(submission INTEGER PRIMARY KEY,base TEXT NOT NULL,label TEXT NOT NULL,sku INTEGER UNIQUE);
  CREATE TABLE IF NOT EXISTS listings(sku INTEGER PRIMARY KEY,seller TEXT NOT NULL,name TEXT NOT NULL,category TEXT NOT NULL,description TEXT NOT NULL,image BLOB NOT NULL);
  CREATE TABLE IF NOT EXISTS thresholds(seller TEXT,sku INTEGER,level INTEGER NOT NULL,PRIMARY KEY(seller,sku));
  CREATE TABLE IF NOT EXISTS offers(seller TEXT,sku INTEGER,price INTEGER,stock INTEGER,PRIMARY KEY(seller,sku));
+ CREATE TABLE IF NOT EXISTS offerHistory(
+ id INTEGER PRIMARY KEY,seller TEXT,sku INTEGER,oldStock INTEGER,stock INTEGER,price INTEGER,created TEXT);
+ CREATE INDEX IF NOT EXISTS byOfferChange ON offerHistory(seller,id);
+ CREATE TRIGGER IF NOT EXISTS offerAdded AFTER INSERT ON offers BEGIN
+ INSERT INTO offerHistory(seller,sku,oldStock,stock,price,created)
+ VALUES(new.seller,new.sku,NULL,new.stock,new.price,strftime('%Y-%m-%dT%H:%M:%fZ','now'));
+ END;
+ CREATE TRIGGER IF NOT EXISTS offerChanged AFTER UPDATE OF price,stock ON offers
+ WHEN new.stock<>old.stock OR new.price<>old.price BEGIN
+ INSERT INTO offerHistory(seller,sku,oldStock,stock,price,created)
+ VALUES(new.seller,new.sku,old.stock,new.stock,new.price,strftime('%Y-%m-%dT%H:%M:%fZ','now'));
+ END;
  CREATE TABLE IF NOT EXISTS questions(id INTEGER PRIMARY KEY,sku INTEGER,buyer TEXT,body TEXT,answer TEXT,responder TEXT,UNIQUE(sku,buyer,body));
  CREATE INDEX IF NOT EXISTS questionsByProduct ON questions(sku,id);
  CREATE TABLE IF NOT EXISTS reviewReplies(orderId TEXT,sku INTEGER,seller TEXT,reply TEXT NOT NULL,PRIMARY KEY(orderId,sku));
@@ -95,6 +119,7 @@ function db() {
  INSERT INTO sellerAlerts(seller,orderId,event,created) SELECT seller,new.orderId,'Return requested',datetime('now') FROM allocations WHERE orderId=new.orderId AND sku=new.sku;
  END;
  CREATE TABLE IF NOT EXISTS allocations(orderId TEXT,seller TEXT,sku INTEGER,units INTEGER,PRIMARY KEY(orderId,sku));
+ CREATE INDEX IF NOT EXISTS pairByOrder ON allocations(orderId,sku);
  CREATE TABLE IF NOT EXISTS defaultAddress(email TEXT PRIMARY KEY,addressId TEXT NOT NULL);
  CREATE TABLE IF NOT EXISTS addresses(id TEXT PRIMARY KEY,email TEXT NOT NULL,details TEXT NOT NULL,UNIQUE(email,details));
  CREATE TABLE IF NOT EXISTS shopping(email TEXT PRIMARY KEY, contents TEXT NOT NULL);
@@ -104,8 +129,12 @@ function db() {
  CREATE TABLE IF NOT EXISTS decisions(id INTEGER PRIMARY KEY,listing INTEGER,reviewer TEXT,product TEXT,status TEXT,note TEXT,created TEXT);
  CREATE TABLE IF NOT EXISTS savedSearches(id INTEGER PRIMARY KEY,email TEXT NOT NULL,criteria TEXT NOT NULL,UNIQUE(email,criteria));
  CREATE TABLE IF NOT EXISTS recentViews(email TEXT,sku INTEGER,PRIMARY KEY(email,sku));
+ CREATE TABLE IF NOT EXISTS preferences(email TEXT PRIMARY KEY,history INTEGER,mail INTEGER,sms INTEGER);
  CREATE TABLE IF NOT EXISTS profiles(email TEXT PRIMARY KEY,name TEXT NOT NULL,phone TEXT NOT NULL);
  CREATE TABLE IF NOT EXISTS customers(email TEXT PRIMARY KEY,password TEXT NOT NULL);
+ CREATE TABLE IF NOT EXISTS mobiles(email TEXT PRIMARY KEY,phone TEXT UNIQUE);
+ CREATE TABLE IF NOT EXISTS mobileCodes(challenge TEXT PRIMARY KEY,phone TEXT,email TEXT,login INTEGER,digest TEXT,expires INTEGER,tries INTEGER);
+ CREATE TABLE IF NOT EXISTS googleAccounts(subject TEXT PRIMARY KEY,email TEXT UNIQUE);
  CREATE TABLE IF NOT EXISTS sessions(token TEXT PRIMARY KEY,email TEXT NOT NULL, expires INTEGER NOT NULL);
  CREATE TABLE IF NOT EXISTS resets(email TEXT PRIMARY KEY,digest TEXT,expires INTEGER);
  CREATE TABLE IF NOT EXISTS attempts(email TEXT PRIMARY KEY,tries INTEGER,untilTime INTEGER)`);
@@ -163,11 +192,21 @@ export async function authenticate(data: FormData) {
       return "Incorrect email or password.";
     checkedPassword = String(row.password);
   }
+  return startSession(email, checkedPassword);
+}
+
+async function startSession(email: string, checkedPassword = "") {
+  const store = db();
+  const now = Date.now();
   const jar = await cookies();
   const token = crypto.randomUUID();
   const guest = jar.get("vistoraGuest")?.value;
   store.exec("BEGIN IMMEDIATE");
   try {
+    if (!store.prepare("SELECT 1 FROM customers WHERE email=? AND email NOT IN (SELECT email FROM restrictions)").get(email)) {
+      store.exec("ROLLBACK");
+      return "Account is unavailable.";
+    }
     if (
       checkedPassword &&
       !store
@@ -237,6 +276,7 @@ async function owner() {
   return guest && /^[a-f0-9-]{36}$/.test(guest) ? guest : undefined;
 }
 export type Receipt = {
+  business?: { name: string; gst: string };
   gift?: { note: string; wrap: boolean };
   lines?: {
     sku: number;
@@ -246,6 +286,7 @@ export type Receipt = {
   }[];
   delivery?: ReturnType<typeof deliveryOptions>[number];
   coupon?: string;
+  passUsed?: boolean;
   discount?: number;
   cancelledAt?: string;
   shipments?: {
@@ -323,7 +364,13 @@ export async function placeOrder(id: string, bag: Bag, data: FormData) {
   const gift = data.get("gift") === "yes";
   const note = gift ? String(data.get("giftNote") ?? "").trim() : "";
   if (note.length > 240) return "Shorten the gift message to 240 characters.";
+  const business = String(data.get("companyName") ?? "").trim();
+  const gst = String(data.get("companyGst") ?? "").trim().toUpperCase();
+  if ((business || gst) && (!business || business.length>120 ||
+      !/^[0-9]{2}[A-Z]{5}[0-9]{4}[A-Z][1-9A-Z]Z[0-9A-Z]$/.test(gst)))
+    return "Enter a business name and a 15-character GSTIN.";
   const receipt: Receipt = {
+    ...(business ? { business: { name: business, gst } } : {}),
     ...(gift ? { gift: { note, wrap: data.has("giftWrap") } } : {}),
     id,
     items: [],
@@ -411,6 +458,13 @@ export async function placeOrder(id: string, bag: Bag, data: FormData) {
     ).find((option) => option.method === data.get("delivery"));
     if (!delivery || String(delivery.fee) !== data.get("deliveryFee"))
       return "Review the delivery method and fee before placing this order.";
+    if (data.get("pass")==="yes") {
+      const email = guest!.startsWith("customer:") ? guest!.slice("customer:".length) : "";
+      if (!email || !delivery.fee || !db().prepare("SELECT 1 FROM verified WHERE email=?").get(email) ||
+          passBalance(email).available < 1) return "Delivery pass unavailable. Refresh your checkout.";
+      receipt.passUsed = true;
+      delivery.fee = 0;
+    }
     receipt.delivery = delivery;
     receipt.total += delivery.fee;
     for (const [sku, offer] of selected) {
@@ -450,6 +504,10 @@ export async function placeOrder(id: string, bag: Bag, data: FormData) {
         .get(id, guest!)
     )
       return "Refresh and try again.";
+    if (result.changes) {
+      db().prepare("UPDATE checkoutVisits SET completed=1 WHERE id=?").run(id);
+      deliverOrderUpdate(id,0);
+    }
     if (result.changes && guest!.startsWith("customer:")) {
       const email = guest!.slice(9);
       if (data.get("remember") === "yes")
@@ -668,7 +726,62 @@ function campaigns(includeDrafts = false) {
     }));
 }
 
+function productTrends() {
+  const store = db();
+  const pairs = new Map<number,number[]>();
+  const popularity = new Map<number,number>();
+  const top = store.prepare(
+    `SELECT a.sku,sum(a.units) AS sales
+     FROM allocations a JOIN orders o ON o.id=a.orderId
+     LEFT JOIN returns r USING(orderId,sku)
+     WHERE json_extract(o.summary,'$.cancelledAt') IS NULL
+       AND json_extract(o.summary,'$.date')>=? AND coalesce(r.status,'')<>'Received'
+     GROUP BY a.sku ORDER BY sales DESC LIMIT 200`,
+  ).all(new Date(Date.now()-30*86400000).toISOString());
+  for (const row of top) popularity.set(Number(row.sku),Number(row.sales));
+  const rows = store.prepare(
+    `SELECT a.sku,b.sku AS other,count(*) AS n
+     FROM allocations a JOIN allocations b ON a.orderId=b.orderId AND a.sku<>b.sku
+     JOIN orders o ON o.id=a.orderId
+     WHERE json_extract(o.summary,'$.cancelledAt') IS NULL
+       AND json_extract(o.summary,'$.date')>=?
+       AND NOT EXISTS(SELECT 1 FROM returns r WHERE r.orderId=o.id AND r.sku IN (a.sku,b.sku))
+     GROUP BY a.sku,b.sku HAVING count(DISTINCT o.guest)>=3 ORDER BY n DESC LIMIT 2000`,
+  ).all(new Date(Date.now()-90*86400000).toISOString());
+  for (const row of rows) {
+    const sku = Number(row.sku);
+    const list = pairs.get(sku) ?? [];
+    if (list.length < 3) list.push(Number(row.other));
+    pairs.set(sku,list);
+  }
+  return {pairs,popularity};
+}
+
+export async function productClip(id: number, preview: boolean) {
+  if (!Number.isSafeInteger(id) || id < 0 || typeof preview !== "boolean") return null;
+  if (preview) await requireAdmin();
+  else if (policy(id).blocked) return null;
+  const row = preview
+    ? db().prepare("SELECT clip FROM videos JOIN submissions ON submission=id WHERE submission=? AND status='Pending'").get(id)
+    : db().prepare("SELECT clip FROM videos WHERE sku=?").get(id);
+  return row ? new Uint8Array(row.clip as Uint8Array) : null;
+}
+
+function validMp4(bytes: Buffer) {
+  if (bytes.length<32 || bytes.toString("ascii",4,8)!=="ftyp") return false;
+  let cursor = 0;
+  const boxes = new Set<string>();
+  while (cursor+8<=bytes.length) {
+    const length = bytes.readUInt32BE(cursor);
+    if (length<8 || cursor+length>bytes.length) return false;
+    boxes.add(bytes.toString("ascii",cursor+4,cursor+8));
+    cursor+=length;
+  }
+  return cursor===bytes.length && boxes.has("moov") && boxes.has("mdat");
+}
+
 export async function storefront() {
+  const trends = productTrends();
   const seller = await sellerEmail();
   return {
     seller,
@@ -685,6 +798,8 @@ export async function storefront() {
 
       return {
         ...p,
+        paired: trends.pairs.get(sku) ?? [],
+        sales: trends.popularity.get(sku) ?? 0,
         restricted: policy(sku).blocked,
         returnDays: policy(sku).days,
         rating: Number(Number(stats.average).toFixed(1)),
@@ -1040,6 +1155,7 @@ export async function postReview(
   sku: number,
   rating: number,
   body: string,
+  file?: File,
 ) {
   const guest = await owner();
   if (
@@ -1052,15 +1168,36 @@ export async function postReview(
     body.length > 600
   )
     return false;
-  return (
-    db()
+  const photo = file?.size ? await safePhoto(file) : null;
+  if (file?.size && !photo) return false;
+  return transaction(() => {
+    const saved = db()
       .prepare(
         `INSERT OR IGNORE INTO reviews
  SELECT a.orderId,a.sku,?,? FROM allocations a JOIN orders o ON o.id=a.orderId
  JOIN fulfillment f USING(orderId,seller) WHERE a.orderId=? AND a.sku=? AND o.guest=? AND f.stage=3 AND json_extract(o.summary,'$.cancelledAt') IS NULL`,
       )
-      .run(rating, body.trim(), id, sku, guest).changes === 1
-  );
+      .run(rating, body.trim(), id, sku, guest).changes;
+    if (saved && photo) db().prepare("INSERT INTO reviewMedia VALUES(?,?,?)").run(id,sku,photo);
+    return !!saved;
+  });
+}
+
+export async function reviewFeedback(id:number,reason:string) {
+  const email = await verifiedCustomer();
+  if (!email) return "Verify your email to vote or report.";
+  if (!Number.isSafeInteger(id) || typeof reason !== "string" || reason.length>200)
+    return "Check your feedback.";
+  const row = db().prepare(
+    "SELECT o.guest FROM reviews r JOIN orders o ON r.orderId=o.id WHERE r.rowid=? AND (r.orderId,r.sku) NOT IN (SELECT orderId,sku FROM hiddenReviews)",
+  ).get(id);
+  if (!row || row.guest==="customer:"+email) return "Choose another buyer’s review.";
+  if (reason.trim()) {
+    db().prepare("INSERT OR IGNORE INTO reviewReports VALUES(?,?,?)").run(id,email,reason.trim());
+    return "Reported for review.";
+  }
+  return db().prepare("INSERT OR IGNORE INTO reviewVotes VALUES(?,?)").run(id,email).changes
+    ? "Thanks for voting." : "Already marked helpful.";
 }
 
 export async function productReviews(
@@ -1098,13 +1235,16 @@ export async function productReviews(
   const offset = Math.min(page * 10, total);
   const rows = db()
     .prepare(
-      `SELECT rating,body,reply FROM reviews r LEFT JOIN reviewReplies USING(orderId,sku) WHERE sku=? AND (orderId,sku) NOT IN (SELECT orderId,sku FROM hiddenReviews) AND (?=0 OR rating=?) ORDER BY ${order} LIMIT 10 OFFSET ?`,
+      `SELECT r.rowid AS reviewId,r.rating,r.body,reply,  (SELECT photo FROM reviewMedia m WHERE m.orderId=r.orderId AND m.sku=r.sku) AS image,  (SELECT count(*) FROM reviewVotes v WHERE v.review=r.rowid) AS helpful  FROM reviews r LEFT JOIN reviewReplies USING(orderId,sku) WHERE sku=? AND (orderId,sku) NOT IN (SELECT orderId,sku FROM hiddenReviews) AND (?=0 OR rating=?) ORDER BY ${order} LIMIT 10 OFFSET ?`,
     )
     .all(sku, rating, rating, offset);
   return {
     counts,
     total,
     rows: rows.map((row) => ({
+      id: Number(row.reviewId),
+      photo: encoded(row.image),
+      helpful: Number(row.helpful),
       rating: Number(row.rating),
       body: String(row.body),
       reply: String(row.reply ?? ""),
@@ -1122,16 +1262,33 @@ function detailsFor(row: Record<string, unknown>) {
   };
 }
 
+export async function categoryList() {
+  const rows = db().prepare("SELECT name,attributes,visible FROM departments ORDER BY name").all();
+  const values = new Map(products.map((p) => [p.category, {name:p.category,attributes:"",visible:true}]));
+  for (const r of rows) {
+    const name = String(r.name);
+    values.set(name, { name, attributes: String(r.attributes), visible: !!r.visible });
+  }
+  return [...values.values()].filter((v) => v.visible);
+}
+
+function availableCategory(name: string) {
+  const row = db().prepare("SELECT visible FROM departments WHERE name=?").get(name);
+  return row ? !!row.visible : products.some((p) => p.category === name);
+}
+
 function catalogItems() {
   const listings = db()
     .prepare(
-      "SELECT name,description,category,label,brand,kind,colour,warranty,specifications,min(sku) OVER (PARTITION BY seller,category,base COLLATE NOCASE) AS family FROM listings LEFT JOIN variants USING(sku) LEFT JOIN productDetails USING(sku) ORDER BY sku",
+      "SELECT EXISTS(SELECT 1 FROM videos v WHERE v.sku=listings.sku) AS video, EXISTS(SELECT 1 FROM galleries g WHERE g.sku=listings.sku) AS gallery,name,description,category,label,brand,kind,colour,warranty,specifications,min(sku) OVER (PARTITION BY seller,category,base COLLATE NOCASE) AS family FROM listings LEFT JOIN variants USING(sku) LEFT JOIN productDetails USING(sku) ORDER BY sku",
     )
     .all();
   return [
-    ...products.map((product) => ({ ...product, family: "", option: "" })),
+    ...products.map((product) => ({ ...product, gallery: false, video: false, family: "", option: "" })),
     ...listings.map((row) => ({
       ...detailsFor(row),
+      gallery: !!row.gallery,
+      video: !!row.video,
       family: row.label ? String(row.family) : "",
       option: String(row.label ?? ""),
       name: String(row.name),
@@ -1144,7 +1301,27 @@ function catalogItems() {
   ];
 }
 
-export async function listingPhoto(id: number) {
+async function safePhoto(file: File) {
+  if (!(file instanceof File) || file.size < 1 || file.size > 800000) return null;
+  try {
+    const image = sharp(Buffer.from(await file.arrayBuffer()), { limitInputPixels: 16000000 });
+    const { format } = await image.metadata();
+    if (!["jpeg","png","webp"].includes(format)) return null;
+    return await image.rotate().resize(900,900,{fit:"inside",withoutEnlargement:true})
+      .webp({quality:82}).toBuffer();
+  } catch {return null;}
+}
+
+function encoded(photo: unknown) {
+  return photo ? "data:image/webp;base64," + Buffer.from(photo as Uint8Array).toString("base64") : "";
+}
+
+export async function listingPhoto(id: number, alternate = false) {
+  if (!Number.isSafeInteger(id) || id < 0 || policy(id).blocked) return null;
+  if (alternate) {
+    const row = db().prepare("SELECT photo FROM galleries WHERE sku=?").get(id);
+    return row ? new Uint8Array(row.photo as Uint8Array) : null;
+  }
   const row = db().prepare("SELECT image FROM listings WHERE sku=?").get(id);
   return row ? new Uint8Array(row.image as Uint8Array) : null;
 }
@@ -1170,7 +1347,7 @@ export async function createListing(form: FormData) {
     name.length > 90 ||
     !description ||
     description.length > 1200 ||
-    !products.some((p) => p.category === category)
+    !availableCategory(category)
   )
     return "Check the name, category and description.";
   if (
@@ -1182,6 +1359,16 @@ export async function createListing(form: FormData) {
     stock > 100000
   )
     return "Enter a valid price and stock.";
+  const clip = form.get("clip");
+  let video: Buffer | undefined;
+  if (clip instanceof File && clip.size) {
+    if (clip.size>5000000 || clip.type!=="video/mp4") return "Choose an MP4 up to 5 MB.";
+    video = Buffer.from(await clip.arrayBuffer());
+    if (!validMp4(video)) return "Choose a complete MP4 with a video track.";
+  }
+  const extra = form.get("extra");
+  const alternate = extra instanceof File && extra.size ? await safePhoto(extra) : null;
+  if (extra instanceof File && extra.size && !alternate) return "Check your extra photo.";
   const file = form.get("photo");
   if (!(file instanceof File) || file.size > 800000)
     return "Choose a photo under 800 KB.";
@@ -1248,6 +1435,10 @@ export async function createListing(form: FormData) {
           .lastInsertRowid,
       );
     }
+    if (revision) db().prepare("DELETE FROM videos WHERE submission=?").run(revision);
+    if (video) db().prepare("INSERT INTO videos(submission,clip) VALUES (?,?)").run(submission,video);
+    if (revision) db().prepare("DELETE FROM galleries WHERE submission=?").run(revision);
+    if (alternate) db().prepare("INSERT INTO galleries(submission,photo) VALUES(?,?)").run(submission,alternate);
     if (revision)
       db().prepare("DELETE FROM productDetails WHERE submission=?").run(revision);
     db().prepare(
@@ -1302,6 +1493,8 @@ export async function pendingListings() {
     .map((row) => ({
       id: Number(row.id),
       ...detailsFor(row),
+      hasVideo: !!db().prepare("SELECT 1 FROM videos WHERE submission=?").get(row.id),
+      extra: encoded(db().prepare("SELECT photo FROM galleries WHERE submission=?").get(row.id)?.photo),
       seller: String(row.seller),
       name: String(row.name),
       description: String(row.description),
@@ -1346,6 +1539,8 @@ export async function moderateListing(
       );
     if (approve) {
       const sku = catalogItems().length;
+      db().prepare("UPDATE videos SET sku=? WHERE submission=?").run(sku,id);
+      db().prepare("UPDATE galleries SET sku=? WHERE submission=?").run(sku,id);
       db().prepare("UPDATE productDetails SET sku=? WHERE submission=?").run(sku, id);
       db().prepare("UPDATE variants SET sku=? WHERE submission=?").run(sku, id);
       db()
@@ -1669,6 +1864,86 @@ function quoteCoupon(code: string, bag: Bag) {
   const perUnit = Math.floor((offer.price * Number(coupon.percent)) / 100);
   return perUnit ? { sku, perUnit, discount: perUnit * count, code } : null;
 }
+// Delivery passes are non-cash demo benefits. Recalculate on every redemption.
+function earnedOrders(email: string) {
+  return Number(db().prepare(
+    `SELECT count(*) AS n FROM orders o WHERE o.guest=?
+     AND json_extract(o.summary,'$.cancelledAt') IS NULL
+     AND EXISTS(SELECT 1 FROM allocations WHERE orderId=o.id)
+     AND NOT EXISTS (
+       SELECT 1 FROM allocations a LEFT JOIN fulfillment f USING(orderId,seller)
+       WHERE a.orderId=o.id AND coalesce(f.stage,0)<3
+     )
+     AND NOT EXISTS(SELECT 1 FROM returns r WHERE r.orderId=o.id
+       AND r.status NOT IN ('Declined','Rejected'))`,
+  ).get("customer:" + email)?.n);
+}
+
+function passBalance(email: string) {
+  const store = db();
+  const earned = earnedOrders(email);
+  const invites = store.prepare("SELECT email FROM referrals WHERE invitedBy=?").all(email);
+  const qualified = invites.filter((row) => earnedOrders(String(row.email)) > 0).length;
+  const welcome = Number(!!store.prepare("SELECT 1 FROM referrals WHERE email=?").get(email));
+  const orders = Number(store.prepare(
+    "SELECT count(*) AS n FROM orders WHERE guest=? AND json_extract(summary,'$.passUsed')=1 AND json_extract(summary,'$.cancelledAt') IS NULL",
+  ).get("customer:" + email)?.n);
+  const sent = Number(store.prepare("SELECT count(*) AS n FROM deliveryGifts WHERE sender=?").get(email)?.n);
+  const received = Number(store.prepare("SELECT count(*) AS n FROM deliveryGifts WHERE recipient=?").get(email)?.n);
+  const points = 50 * earned + 100 * (welcome + qualified + received - orders - sent);
+  return {points: Math.max(0,points), available: Math.max(0,Math.floor(points / 100)), earned, qualified, received, sent, orders, welcome};
+}
+
+export async function rewards() {
+  const email = await verifiedCustomer();
+  if (!email) return null;
+  db().prepare("INSERT OR IGNORE INTO invitations VALUES(?,?)")
+    .run(email,randomBytes(8).toString("hex").toUpperCase());
+  const code = String(db().prepare("SELECT code FROM invitations WHERE email=?").get(email)?.code);
+  return {code, ...passBalance(email)};
+}
+
+export async function acceptInvitation(code: string) {
+  const email = await verifiedCustomer();
+  if (!email || typeof code !== "string" || !/^[a-f0-9]{16}$/i.test(code.trim())) return "Enter a valid invitation code.";
+  return transaction(() => {
+    const store = db();
+    const row = store.prepare("SELECT email FROM invitations JOIN verified USING(email) WHERE code=? AND email NOT IN (SELECT email FROM restrictions)")
+      .get(code.trim().toUpperCase());
+    if (!row || row.email === email || store.prepare("SELECT 1 FROM referrals WHERE email=? OR invitedBy=?").get(email,email) ||
+      store.prepare("SELECT 1 FROM orders WHERE guest=?").get("customer:" + email))
+      return "This code is unavailable. Invitations apply before your first order.";
+    store.prepare("INSERT INTO referrals VALUES(?,?)").run(email,row.email);
+    return "";
+  });
+}
+
+export async function sendPass(recipient: string, request: string) {
+  const email = await verifiedCustomer();
+  if (!email || typeof request !== "string" || !/^[a-f0-9-]{36}$/.test(request) ||
+    typeof recipient !== "string" || recipient.length > 254) return "Check your gift details.";
+  const target = recipient.toLowerCase().trim();
+  if (target === email || !/^\S+@\S+\.\S+$/.test(target)) return "Enter another customer's email.";
+  return transaction(() => {
+    const store = db();
+    if (store.prepare("SELECT 1 FROM deliveryGifts WHERE sender=? AND request=?").get(email,request)) return "";
+    if (passBalance(email).available < 1) return "No delivery pass is available.";
+    if (!store.prepare("SELECT 1 FROM verified WHERE email=? AND email NOT IN (SELECT email FROM restrictions)").get(target))
+      return "Unable to send this gift. Check the recipient's verified address.";
+    store.prepare("INSERT INTO deliveryGifts VALUES (?,?,?,?)").run(email,request,target,stamp());
+    return "";
+  });
+}
+
+export async function checkoutStart(id: string) {
+  if (typeof id !== "string" || !/^[a-f0-9-]{36}$/.test(id)) return;
+  const guest = await owner();
+  if (!guest) return;
+  const store = db();
+  store.prepare("DELETE FROM checkoutVisits WHERE started<? AND completed=0").run(Date.now()-30*86400000);
+  store.prepare("INSERT OR IGNORE INTO checkoutVisits VALUES(?,?,?,0)").run(id,guest,Date.now());
+}
+
 export async function applyCoupon(code: string, bag: Bag) {
   if (typeof code !== "string" || code.length > 32 || !bag) return null;
   return quoteCoupon(code.trim().toUpperCase(), bag);
@@ -1725,6 +2000,55 @@ export async function disableCoupon(code: string) {
     .run(seller, code);
 }
 
+export async function inventoryLog() {
+  const seller = await sellerEmail();
+  if (!seller) throw Error("Seller session expired.");
+  const products = catalogItems();
+  return db().prepare(
+    "SELECT * FROM offerHistory WHERE seller=? ORDER BY id DESC LIMIT 60",
+  ).all(seller).map((row) => ({
+    id: Number(row.id),
+    name: products[Number(row.sku)]?.name ?? "Unknown product",
+    previous: row.oldStock === null ? null : Number(row.oldStock),
+    stock: Number(row.stock),
+    price: Number(row.price),
+    date: String(row.created),
+  }));
+}
+
+export async function importInventory(text: string) {
+  const seller = await sellerEmail();
+  if (!seller) throw Error("Seller session expired.");
+  if (typeof text !== "string" || text.length > 80000) return "Use the CSV template for up to 500 offers.";
+  const [header,...entries] = text.trim().split(/\r?\n/);
+  if (header !== "SKU,Original price,Original stock,Original threshold,New price,New stock,New threshold" ||
+      !entries.length || entries.length>500) return "Keep the original header and supply 1–500 rows.";
+  return transaction(() => {
+    const store = db();
+    const existing = store.prepare("SELECT price,stock,coalesce(level,5) AS threshold FROM offers LEFT JOIN thresholds USING(seller,sku) WHERE seller=? AND sku=?");
+    const seen = new Set<number>();
+    const changes: number[][] = [];
+    for (const [index,line] of entries.entries()) {
+      const values = line.split(",").map((v) => v.trim());
+      const [sku,was,oldStock,oldLevel,price,stock,threshold] = values.map(Number);
+      if (values.length!==7 || values.some((v) => !/^\d{1,9}$/.test(v)) ||
+          seen.has(sku) || price<1 || price>10000000 || stock>100000 || threshold>100000)
+        return "Check numbers and duplicate SKUs on line " + (index+2) + ".";
+      const offer = existing.get(seller,sku);
+      if (!offer || offer.price!==was || offer.stock!==oldStock || offer.threshold!==oldLevel)
+        return "Offer changed on line " + (index+2) + ". Download a fresh template.";
+      seen.add(sku);
+      if (price!==was || stock!==oldStock || threshold!==oldLevel) changes.push([sku,price,stock,threshold]);
+    }
+    for (const [sku,price,stock,threshold] of changes) {
+      store.prepare("UPDATE offers SET price=?, stock=? WHERE seller=? AND sku=?")
+        .run(price,stock,seller,sku);
+      store.prepare("INSERT OR REPLACE INTO thresholds VALUES(?,?,?)").run(seller,sku,threshold);
+    }
+    return "";
+  });
+}
+
 export async function adjustInventory(
   sku: number,
   units: number,
@@ -1756,9 +2080,10 @@ export async function adjustInventory(
 }
 
 function notifyBuyer(id: string, body: string) {
-  db()
+  const event = db()
     .prepare("INSERT INTO notifications(orderId,body,created) VALUES(?,?,?)")
     .run(id, body, new Date().toISOString());
+  deliverOrderUpdate(id,Number(event.lastInsertRowid));
 }
 export async function unreadCount() {
   const guest = await owner();
@@ -1866,6 +2191,7 @@ export async function recentViews(
   if (!email || (await currentCustomer()) !== email)
     throw Error("Session changed");
   const store = db();
+  if (store.prepare("SELECT 1 FROM preferences WHERE email=? AND history=0").get(email)) return [];
   if (operation === "clear")
     store.prepare("DELETE FROM recentViews WHERE email=?").run(email);
   if (operation === "remove" || operation === "view") {
@@ -2145,7 +2471,7 @@ export async function saveSearch(criteria: SearchCriteria) {
     !query.trim() ||
     query.length > 120 ||
     !filters ||
-    !["Featured", "Lowest price", "Highest price", "Highest rated", "Most reviewed"].includes(sort)
+    !["Featured", "Lowest price", "Highest price", "Highest rated", "Most reviewed", "Most popular"].includes(sort)
   )
     return "Check your search terms.";
   const { min, max, rating, available } = filters;
@@ -2711,11 +3037,13 @@ export async function operations() {
     }));
   const reviews = store
     .prepare(
-      "SELECT r.rowid AS id,r.sku,r.body,r.rating,h.reason FROM reviews r LEFT JOIN hiddenReviews h USING(orderId,sku) ORDER BY r.rowid DESC LIMIT 100",
+      "SELECT r.rowid AS id,r.sku,r.body,r.rating,h.reason,  (SELECT photo FROM reviewMedia m WHERE m.orderId=r.orderId AND m.sku=r.sku) AS image,  (SELECT group_concat(reason,' | ') FROM reviewReports WHERE review=r.rowid) AS reports  FROM reviews r LEFT JOIN hiddenReviews h USING(orderId,sku) ORDER BY reports IS NOT NULL DESC,r.rowid DESC LIMIT 100",
     )
     .all()
     .map((row) => ({
       id: Number(row.id),
+      photo: encoded(row.image),
+      reports: String(row.reports ?? ""),
       product: items[Number(row.sku)].name,
       rating: Number(row.rating),
       body: String(row.body),
@@ -2745,6 +3073,12 @@ export async function operations() {
     }));
   return {
     zones: shippingZones(),
+    conversion: (() => {
+      const row = store.prepare(
+        "SELECT count(*) AS started,coalesce(sum(completed),0) AS completed FROM checkoutVisits WHERE started>=?",
+      ).get(Date.now() - 30*86400000)!;
+      return { started: Number(row.started), completed: Number(row.completed) };
+    })(),
     campaigns: campaigns(true),
     activeCustomers: Number(store.prepare(
       "SELECT COUNT(DISTINCT email) AS n FROM sessions WHERE expires>?",
@@ -2755,7 +3089,10 @@ export async function operations() {
       "SELECT count(DISTINCT orderId) AS n FROM returns WHERE status='Received'",
     ).get()?.n),
     ledger: accounting(),
-    rates: [...new Set(products.map((p) => p.category))].map((category) => ({
+    departments: db().prepare("SELECT * FROM departments ORDER BY name").all().map((r) => ({
+      name:String(r.name), attributes:String(r.attributes), visible:!!r.visible,
+    })),
+    rates: [...new Set([...products.map((p) => p.category), ...(await categoryList()).map((p) => p.name)])].map((category) => ({
       category,
       bps: commission(category),
     })),
@@ -2822,6 +3159,24 @@ export async function manageStore(action: string, data: FormData) {
     status = field("status");
   if (note.length > 1000 || email === actor) return "Check your selection.";
   const store = db();
+  if (action === "department") {
+    const name = field("department");
+    const attributes = field("attributes").split(",").map((x) => x.trim()).filter(Boolean);
+    const visible = Number(data.has("visible"));
+    if (name.length < 2 || name.length > 50 || !/^[\p{L}\p{N}][\p{L}\p{N} &'/-]+$/u.test(name) ||
+        attributes.length > 8 || attributes.some((a) => a.length > 36))
+      return "Enter a short category name and up to eight attribute names.";
+    const seed = products.find((p) => p.category.toLowerCase() === name.toLowerCase());
+    if (seed && !visible) return "Core categories must stay available.";
+    const current = store.prepare("SELECT name FROM departments WHERE name=?").get(name);
+    const title = seed?.category ?? String(current?.name ?? name);
+    return transaction(() => {
+      store.prepare("INSERT OR REPLACE INTO departments VALUES (?,?,?)")
+        .run(title,[...new Set(attributes)].join(", "),visible);
+      audit(actor,visible ? "Enabled category" : "Paused submissions",title);
+      return "";
+    });
+  }
   if (action === "campaign") {
     const position = Number(field("position"));
     const label = field("label");
@@ -2864,7 +3219,7 @@ export async function manageStore(action: string, data: FormData) {
     const category = field("category");
     const bps = Number(field("bps"));
     if (
-      !products.some((p) => p.category === category) ||
+      !availableCategory(category) ||
       !Number.isSafeInteger(bps) ||
       bps < 0 ||
       bps > 5000
@@ -3285,5 +3640,275 @@ export async function confirmPickup(
     db().prepare("UPDATE pickupJobs SET accepted=1,carrier=?,waybill=?,updated=? WHERE revision=?")
       .run(carrier, waybill, stamp(), revision);
     return 200;
+  });
+}
+
+function identityCookie(name: string) {
+  return cookies().then((jar) => jar.get(name)?.value ?? "");
+}
+
+function googleOptions() {
+  const { GOOGLE_CLIENT_ID, GOOGLE_CLIENT_SECRET, GOOGLE_CALLBACK_URL } = process.env;
+  if (!GOOGLE_CLIENT_ID || !GOOGLE_CLIENT_SECRET || !GOOGLE_CALLBACK_URL) return;
+  try {
+    const url = new URL(GOOGLE_CALLBACK_URL);
+    if (
+      (url.protocol !== "https:" && url.hostname !== "localhost") ||
+      url.pathname !== "/api/auth/google" || url.search || url.hash
+    ) return;
+    return { client_id: GOOGLE_CLIENT_ID, client_secret: GOOGLE_CLIENT_SECRET, redirect_uri: url.href };
+  } catch {
+    return;
+  }
+}
+
+function smsReady() {
+  const { SMS_URL, SMS_TOKEN } = process.env;
+  return (process.env.VISTORA_TEST === "1") || !!(SMS_URL?.startsWith("https://") && SMS_TOKEN);
+}
+
+export async function loginMethods() {
+  const email = await currentCustomer();
+  const linked = email && db().prepare("SELECT phone FROM mobiles WHERE email=?").get(email);
+  return {
+    google: !!googleOptions(),
+    phone: smsReady(),
+    linked: linked ? String(linked.phone) : "",
+  };
+}
+
+export async function googleStart() {
+  const config = googleOptions();
+  if (!config) return "";
+  const jar = await cookies();
+  const state = randomBytes(32).toString("hex");
+  jar.set("googleState", state, {
+    maxAge: 600, path: "/", httpOnly: true, sameSite: "lax",
+    secure: config.redirect_uri.startsWith("https:"),
+  });
+  const query = new URLSearchParams({
+    client_id: config.client_id,
+    redirect_uri: config.redirect_uri,
+    response_type: "code",
+    scope: "openid email",
+    prompt: "select_account",
+    state,
+  });
+  return "https://accounts.google.com/o/oauth2/v2/auth?" + query;
+}
+
+export async function googleComplete(state: string, code: string) {
+  const config = googleOptions();
+  const jar = await cookies();
+  const expected = jar.get("googleState")?.value;
+  if (!config || !expected || expected !== state || !code || typeof code !== "string" || code.length > 4096)
+    return false;
+  jar.delete("googleState");
+  const result = await fetch("https://oauth2.googleapis.com/token", {
+    method: "POST",
+    body: new URLSearchParams({...config, code, grant_type:"authorization_code"}),
+    cache: "no-store", redirect: "error", signal: AbortSignal.timeout(10000),
+  });
+  if (!result.ok) return false;
+  const { access_token } = await result.json();
+  if (typeof access_token !== "string" || !access_token) return false;
+  const info = await fetch("https://openidconnect.googleapis.com/v1/userinfo", {
+    headers: { Authorization: "Bearer " + access_token },
+    cache: "no-store", redirect: "error", signal: AbortSignal.timeout(10000),
+  });
+  if (!info.ok) return false;
+  const profile = await info.json();
+  if (profile.email_verified !== true || typeof profile.email !== "string" ||
+      typeof profile.sub !== "string" || !profile.sub) return false;
+  const email = profile.email.toLowerCase().trim();
+  if (!email.endsWith("@gmail.com") && !profile.hd) return false;
+  if (email.length > 254 || !/^\S+@\S+\.\S+$/.test(email)) return false;
+  const linked = db().prepare("SELECT email FROM googleAccounts WHERE subject=?").get(profile.sub);
+  if (linked) return !(await startSession(String(linked.email)));
+  const password = await hash(randomBytes(36).toString("hex"), 12);
+  const accepted = transaction(() => {
+    const store = db();
+    if (store.prepare("SELECT 1 FROM restrictions WHERE email=?").get(email)) return false;
+    const existing = store.prepare("SELECT 1 FROM customers WHERE email=?").get(email);
+    if (existing && !store.prepare("SELECT 1 FROM verified WHERE email=?").get(email)) return false;
+    if (!existing) {
+      store.prepare("INSERT INTO customers VALUES(?,?)").run(email,password);
+      store.prepare("INSERT INTO verified VALUES(?,?)").run(email,Date.now());
+    }
+    return !!store.prepare("INSERT OR IGNORE INTO googleAccounts VALUES(?,?)")
+      .run(profile.sub,email).changes;
+  });
+  return accepted && !(await startSession(email));
+}
+
+export async function requestMobile(input: string, login: boolean) {
+  if (!smsReady()) return "SMS delivery is unavailable.";
+  const phone = String(input).replace(/^\+91/, "");
+  if (typeof login !== "boolean" || !/^[6-9]\d{9}$/.test(phone)) return "Enter a valid Indian mobile number.";
+  const current = await verifiedCustomer();
+  if (!login && !current) return "Verify your email first.";
+  if (login && await currentCustomer()) return "Sign out before signing in.";
+  const email = login
+    ? String(db().prepare("SELECT email FROM mobiles WHERE phone=?").get(phone)?.email ?? "")
+    : current;
+  const jar = await cookies();
+  const challenge = randomBytes(24).toString("hex");
+  const code = String(randomInt(100000, 1000000));
+  const digest = await hash(code,10);
+  const now = Date.now();
+  const saved = transaction(() => {
+    const store = db();
+    store.prepare("DELETE FROM mobileCodes WHERE expires<=?").run(now);
+    if (Number(store.prepare("SELECT COUNT(*) AS n FROM mobileCodes WHERE phone=?")
+      .get(phone)?.n) >= 3) return false;
+    if (store.prepare("SELECT 1 FROM mobileCodes WHERE phone=? AND expires>?")
+      .get(phone, now+240000)) return false;
+    store.prepare("INSERT INTO mobileCodes VALUES(?,?,?,?,?,?,0)")
+      .run(challenge, phone, email, Number(login), digest, now+300000);
+    return true;
+  });
+  if (!saved) return "Wait before requesting another code.";
+  jar.set("phoneChallenge",challenge,{
+    httpOnly:true, path:"/", sameSite:"lax", maxAge:300,
+    secure:process.env.NODE_ENV==="production" && !(process.env.VISTORA_TEST === "1"),
+  });
+  if (email) {
+    try {
+      await sendText("+91"+phone, "Your marketplace code is " + code + ". It expires in five minutes.");
+    } catch {
+      db().prepare("DELETE FROM mobileCodes WHERE challenge=?").run(challenge);
+      return "SMS delivery failed. Try again.";
+    }
+  }
+  return "";
+}
+
+async function sendText(to: string, message: string) {
+  if ((process.env.VISTORA_TEST === "1")) {
+    writeFileSync(".data/sms-" + process.env.VISTORA_RUN + ".json",JSON.stringify({to,message}));
+    return;
+  }
+  if (!smsReady()) throw Error("SMS unavailable");
+  const sent = await fetch(process.env.SMS_URL!, {
+    method:"POST", redirect:"error", signal:AbortSignal.timeout(8000),
+    headers:{Authorization:"Bearer "+process.env.SMS_TOKEN,"Content-Type":"application/json"},
+    body:JSON.stringify({to,message}),
+  });
+  if (!sent.ok) throw Error("SMS unavailable");
+}
+
+export async function verifyMobile(code: string) {
+  const challenge = await identityCookie("phoneChallenge");
+  if (!challenge || typeof code !== "string" || !/^\d{6}$/.test(code)) return false;
+  const row = db().prepare(
+    "UPDATE mobileCodes SET tries=tries+1 WHERE challenge=? AND tries<5 AND expires>? RETURNING *",
+  ).get(challenge,Date.now());
+  if (!row || !row.email || !(await compare(code,String(row.digest)))) return false;
+  const email = String(row.email);
+  if (!row.login && (await verifiedCustomer()) !== email) return false;
+  const ok = transaction(() => {
+    const store = db();
+    if (!store.prepare("DELETE FROM mobileCodes WHERE challenge=? AND expires>?")
+      .run(challenge,Date.now()).changes) return false;
+    if (row.login) return !!store.prepare("SELECT 1 FROM mobiles WHERE email=? AND phone=?").get(email,row.phone);
+    if (store.prepare("SELECT 1 FROM mobiles WHERE phone=? AND email<>?").get(row.phone,email)) return false;
+    store.prepare("UPDATE preferences SET sms=0 WHERE email=?").run(email);
+    store.prepare("INSERT OR REPLACE INTO mobiles VALUES(?,?)").run(email,row.phone);
+    return true;
+  });
+  if (!ok) return false;
+  (await cookies()).delete("phoneChallenge");
+  return !row.login || !(await startSession(email));
+}
+
+export async function disconnectMobile() {
+  const email = await verifiedCustomer();
+  if (!email) return false;
+  return transaction(() => {
+    db().prepare("UPDATE preferences SET sms=0 WHERE email=?").run(email);
+    db().prepare("DELETE FROM mobiles WHERE email=?").run(email);
+    db().prepare("DELETE FROM mobileCodes WHERE email=?").run(email);
+    return true;
+  });
+}
+
+export async function privacyProfile() {
+  const email = await currentCustomer();
+  if (!email) throw Error("Sign in again.");
+  const row = db().prepare("SELECT * FROM preferences WHERE email=?").get(email);
+  const number = db().prepare("SELECT phone FROM mobiles WHERE email=?").get(email);
+  return {
+    history: row?.history !== 0,
+    email: !!row?.mail,
+    sms: !!number && !!row?.sms,
+    linked: !!number,
+  };
+}
+
+export async function updatePrivacy(data: FormData) {
+  const email = await currentCustomer();
+  if (!email) throw Error("Sign in again.");
+  const verified = await verifiedCustomer();
+  return transaction(() => {
+    const store = db();
+    const linked = store.prepare("SELECT phone FROM mobiles WHERE email=?").get(email);
+    store.prepare("INSERT OR REPLACE INTO preferences VALUES(?,?,?,?)")
+      .run(email,Number(data.has("history")),Number(verified && data.has("email") ? 1 : 0),
+        Number(verified && linked && data.has("sms") ? 1 : 0));
+    if (!data.has("history")) store.prepare("DELETE FROM recentViews WHERE email=?").run(email);
+    return true;
+  });
+}
+
+export async function eraseCustomer(confirmation: string, code: string) {
+  const email = await currentCustomer();
+  if (!email || confirmation !== "DELETE") return "Type DELETE to confirm.";
+  if (!(await confirmCode(code))) return "Enter a fresh email code from this browser.";
+  const result = transaction(() => {
+    const store = db();
+    if (sellerEnabled(email) || store.prepare("SELECT 1 FROM merchants WHERE email=? UNION ALL SELECT 1 FROM reviewers WHERE email=?").get(email,email))
+      return "Seller and reviewer access must be closed through support first.";
+    const ownerId = "customer:" + email;
+    if (store.prepare(
+      `SELECT 1 FROM orders o JOIN allocations a ON a.orderId=o.id
+ LEFT JOIN fulfillment f USING(orderId,seller) LEFT JOIN returns r USING(orderId,sku)
+ WHERE o.guest=? AND json_extract(o.summary,'$.cancelledAt') IS NULL AND
+ (coalesce(f.stage,0)<3 OR r.status IN ('Requested','Approved'))`,
+    ).get(ownerId)) return "Complete your open deliveries and returns first.";
+    const archived = "archived:" + crypto.randomUUID();
+    store.prepare("DELETE FROM checkoutVisits WHERE owner=?").run(ownerId);
+    store.prepare("DELETE FROM invitations WHERE email=?").run(email);
+    store.prepare("DELETE FROM referrals WHERE email=?").run(email);
+    store.prepare("UPDATE referrals SET invitedBy=? WHERE invitedBy=?").run(archived,email);
+    store.prepare("UPDATE deliveryGifts SET sender=? WHERE sender=?").run(archived,email);
+    store.prepare("UPDATE deliveryGifts SET recipient=? WHERE recipient=?").run(archived,email);
+    store.prepare("UPDATE orders SET guest=? WHERE guest=?").run(archived,ownerId);
+    store.prepare("UPDATE questions SET buyer=? WHERE buyer=?").run(archived,email);
+    for (const table of [
+      "reviewVotes","reviewReports","sessions","verified","shopping","recentViews","profiles","defaultAddress",
+      "addresses","savedSearches","codes","resets","attempts","memberships",
+      "mobiles","googleAccounts","mobileCodes","preferences","customers",
+    ]) store.prepare("DELETE FROM " + table + " WHERE email=?").run(email);
+    return "";
+  });
+  if (!result) await signOut();
+  return result;
+}
+
+function deliverOrderUpdate(id: string, event: number) {
+  after(async () => {
+    const user = db().prepare(
+      `SELECT p.email,p.mail,p.sms,m.phone FROM orders o LEFT JOIN notifications n ON o.id=n.orderId AND n.id=?
+ JOIN preferences p ON o.guest='customer:'||p.email
+ JOIN verified USING(email) LEFT JOIN mobiles m USING(email)
+ WHERE (n.id IS NOT NULL OR ?=0) AND o.id=? AND p.email NOT IN (SELECT email FROM restrictions)`,
+    ).get(event,event,id);
+    if (!user) return;
+    const text = (event ? "There is an update for order #" : "Order confirmed #") + id.slice(0,8) + ". Open My orders for details.";
+    const sent = [];
+    if (user.mail && mailReady()) sent.push(deliver(String(user.email),"Order update",text));
+    if (user.sms && user.phone && smsReady()) sent.push(sendText("+91"+user.phone,text));
+    const results = await Promise.allSettled(sent);
+    if (results.some((r) => r.status === "rejected")) console.error("Order alert delivery failed.");
   });
 }

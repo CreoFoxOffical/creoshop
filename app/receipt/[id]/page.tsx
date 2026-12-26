@@ -44,6 +44,15 @@ export default async function ReceiptPage({
           </strong>
         )}
       </header>
+      {order.business && (
+        <section className="break-words border-b py-3">
+          <h2>Business billing details</h2>
+          <p>{order.business.name}</p>
+          <p>GSTIN {order.business.gst}</p>
+          <p>Demo receipt only. No GST invoice was issued.</p>
+        </section>
+      )}
+      {order.passUsed && <p>Delivery pass applied</p>}
       <table className="w-full text-right text-sm">
         <thead>
           <tr>

@@ -110,6 +110,9 @@ export default function ReviewQueue() {
               />
               <div className="space-y-3 break-words">
                 <h2>{item.name}</h2>
+                {item.extra && <img src={item.extra} alt="Second angle" width={160}/>}
+                {item.hasVideo && <video controls preload="none" className="w-full"
+                  src={"/listing/"+item.id+"?clip=preview"} aria-label="Listing preview"/>}
                 <p>
                   {item.category} · {money(item.price)} · Stock {item.stock}
                 </p>

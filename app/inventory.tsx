@@ -1,3 +1,4 @@
+import { InventoryTools } from "./inventory-tools";
 import { useEffect, useState } from "react";
 import { inventory, adjustInventory } from "./orders";
 import type { products as catalog } from "./catalog";
@@ -44,6 +45,10 @@ export function InventoryPanel({
         Refresh stock
       </button>
       <p role="status">{notice}</p>
+      {!!rows?.length && <InventoryTools rows={rows} reload={async()=>{
+        await reload();
+        await refresh();
+      }}/>}
       {rows && !rows.length && <p>Save an offer in Listings to track stock.</p>}
       {onlyAlerts && !alerts.length && rows && <p>No stock alerts.</p>}
       {(onlyAlerts ? alerts : (rows ?? []))
