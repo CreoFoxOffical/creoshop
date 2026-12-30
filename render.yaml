@@ -1,0 +1,11 @@
+services:
+  - type: web
+    name: creoshop
+    runtime: node
+    plan: free
+    branch: feature/storefront
+    buildCommand: npm ci --include=dev && npm run build
+    startCommand: npm run start -- -H 0.0.0.0 -p $PORT
+    envVars:
+      - key: NODE_VERSION
+        value: "24.14.0"
