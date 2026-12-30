@@ -73,8 +73,12 @@ export default function Store() {
   const [unread, setUnread] = useState(0);
   const [coupon, setCoupon] = useState<Deal | null>(null);
   const [panel, setPanel] = useState("");
-  const imageFor = (id: number) =>
-    id < initialProducts.length ? "/" + id + ".webp" : "/listing/" + id;
+  const imageFor = (id: number) => {
+    const item = products[id];
+    if (item && "sourceImage" in item)
+      return item.sourceImage === null ? "/listing/" + id : "/" + item.sourceImage + ".webp";
+    return id < initialProducts.length ? "/" + id + ".webp" : "/listing/" + id;
+  };
   const [compared, setCompared] = useState<number[]>([]);
   function toggleCompare(id: number) {
     setCompared((old) =>
@@ -378,7 +382,7 @@ export default function Store() {
       if (query.trim()) return rank(p) >= 0;
       if (section === "Similar photos") return matches.includes(p.id);
       if (collection) return collection.selection.includes(p.id);
-      if (section === "Trending now") return p.id < 4;
+      if (section === "Trending now") return true;
       if (section === "Recently viewed") return recent.includes(p.id);
       if (section === "Wishlist") return saved.includes(p.id);
       return section === categories[0] || section === p.category;
@@ -432,7 +436,7 @@ export default function Store() {
             }}
           >
             <i />
-            Vistora
+            CreoShop
           </button>
           <SearchBox
             query={query}
@@ -546,13 +550,15 @@ export default function Store() {
           </section>
         )}
         <section ref={listing}>
-          <div className="heading">
+          <div className="heading catalog-heading">
             <h2>{query.trim() ? "Search results" : collection?.title ?? section}</h2>
+            <div className="catalog-tools">
             {section === "Trending now" && !query.trim() ? (
               <button onClick={() => browse(categories[0])}>
                 View all <ArrowRight size={17} />
               </button>
-            ) : (
+            ) : null}
+              <label className="sort-control">Sort by
               <select
                 aria-label="Sort products"
                 value={sort}
@@ -570,7 +576,8 @@ export default function Store() {
                   </option>
                 ))}
               </select>
-            )}
+              </label>
+            </div>
           </div>
           {(query.trim() || section !== "Trending now") && (
             <ProductFilters
@@ -652,7 +659,7 @@ export default function Store() {
                   disabled={!ready}
                   onClick={() => viewProduct(p.id)}
                 >
-                  <img alt="" src={imageFor(p.id)} />
+                  <img alt="" loading={p.id < 8 ? "eager" : "lazy"} src={imageFor(p.id)} />
                   {p.name}
                   <span>
                     <Star size={15} fill="orange" stroke="orange" />

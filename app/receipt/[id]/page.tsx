@@ -4,7 +4,7 @@ import { money } from "../../catalog";
 import { PrintReceipt } from "../print";
 
 export const metadata = {
-  title: "Order receipt | Vistora",
+  title: "Order receipt | CreoShop",
   robots: { index: false, follow: false },
 };
 
@@ -26,7 +26,7 @@ export default async function ReceiptPage({
         <PrintReceipt />
       </div>
       <header className="border-b pb-5">
-        <b className="text-blue-700 text-xl">Vistora</b>
+        <b className="text-blue-700 text-xl">CreoShop</b>
         <h1 style={{ fontSize: "2rem", margin: "12px 0", lineHeight: 1.2 }}>
           Order receipt
         </h1>

@@ -132,7 +132,10 @@ export function SearchBox({query, setQuery, items, submit, imageFor, choosePhoto
         .filter((p) => p.score >= 0)
         .sort((a,b) => b.score - a.score).map((p) => p.name))].slice(0,5)
     : [...new Set([...recent, ...popular.map((p) => p.name)])].slice(0,5);
-  const expanded = show && suggestions.length > 0;
+  const exactCategory = items.some((item) =>
+    item.category.toLowerCase() === query.trim().toLowerCase(),
+  );
+  const expanded = show && !exactCategory && suggestions.length > 0;
   function remember(values: string[]) {
     setRecent(values);
     try { localStorage.setItem(key, JSON.stringify(values)); } catch {}

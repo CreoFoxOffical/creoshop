@@ -114,6 +114,25 @@ test("verified Plus benefits survive refresh and end on cancellation",async ({pa
   await page.getByText("Leave Plus").click();
   await expect(page.getByText("Join Plus",{exact:true})).toBeVisible();
 });
+test("CreoShop departments have seven products each and sortable cards", async ({page})=>{
+  await page.goto("/");
+  await expect(page).toHaveTitle(/CreoShop/);
+  const sort = page.getByLabel("Sort products");
+  const cards = page.locator("article .card");
+  await expect(cards).toHaveCount(28);
+  await sort.selectOption("Lowest price");
+  await expect(cards.first()).toContainText("Tropical Drop Earrings");
+  await sort.selectOption("Highest price");
+  await expect(cards.first()).toContainText("MacBook Pro");
+  await sort.selectOption("Featured");
+  for (const category of ["Electronics","Fashion","Home & Living","Accessories"]) {
+    await page.locator("nav").getByText(category, {exact:true}).click();
+    await expect(cards).toHaveCount(7);
+    await expect.poll(() => cards.locator("img").evaluateAll((images) =>
+      images.filter((img) => (img as HTMLImageElement).naturalWidth > 0).length)).toBe(7);
+  }
+});
+
 test("guest shopping", async ({ page, browser }) => {
   await page.goto("/");
   await page.setViewportSize({ width: 375, height: 800 });
@@ -252,7 +271,7 @@ test("guided discovery, price queries and photo zoom", async ({ page }) => {
   await expect(page.getByRole("heading", { name: "Similar photos" })).toBeVisible();
   await expect(page.locator("article .card").first().locator("img")).toHaveAttribute("src","/0.webp");
   await search.fill("shoes");
-  await expect(page.locator("article .card")).toContainText(/Sneakers/);
+  await expect(page.locator("article .card").first()).toContainText(/Sneakers/);
 });
 
 test("desktop discovery and wishlist", async ({ page }) => {
@@ -1153,7 +1172,7 @@ test("seller offer reaches buyers", async ({ page, browser }) => {
     await form.getByLabel("Opening stock").fill("3");
     await form.getByText("Submit for review").click();
     await expect(
-      page.getByText(new RegExp("Pocket Timer.*" + variant)),
+      page.locator("b").filter({hasText: new RegExp("Pocket Timer.*" + variant)}),
     ).toBeVisible();
     await admin.getByText("Refresh queue").click();
     await expect(

@@ -3,7 +3,7 @@ import { sellerPickList } from "../orders";
 import { PrintReceipt } from "../receipt/print";
 
 export const metadata = {
-  title: "Pick list | Vistora",
+  title: "Pick list | CreoShop",
   robots: { index: false, follow: false },
 };
 export default async function PickList() {
@@ -16,7 +16,7 @@ export default async function PickList() {
         {items.length > 0 && <PrintReceipt />}
       </div>
       <header>
-        <b>Vistora</b>
+        <b>CreoShop</b>
         <h1 style={{ fontSize: "2rem", lineHeight: 1.3 }}>Pick list</h1>
         <p>
           Confirmed orders awaiting packing ·{" "}

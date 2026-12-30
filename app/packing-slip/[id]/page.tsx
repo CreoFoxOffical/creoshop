@@ -3,7 +3,7 @@ import { packingSlip } from "../../orders";
 import { PrintReceipt } from "../../receipt/print";
 
 export const metadata = {
-  title: "Packing slip | Vistora",
+  title: "Packing slip | CreoShop",
   robots: { index: false, follow: false },
 };
 
@@ -22,7 +22,7 @@ export default async function PackingSlip({
         <PrintReceipt />
       </div>
       <header className="border-b pb-5">
-        <b className="text-blue-700 text-xl">Vistora</b>
+        <b className="text-blue-700 text-xl">CreoShop</b>
         <h1 className="text-3xl my-3">Packing slip</h1>
         <p className="break-all">Order #{order.id}</p>
         <p>{new Date(order.date).toLocaleDateString("en-IN")}</p>

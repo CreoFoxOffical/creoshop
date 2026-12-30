@@ -3,7 +3,7 @@ import { approvedReturnSlip } from "../../../orders";
 import { PrintReceipt } from "../../../receipt/print";
 
 export const metadata = {
-  title: "Return slip | Vistora",
+  title: "Return slip | CreoShop",
   robots: { index: false, follow: false },
 };
 export default async function ReturnSlip({
@@ -19,7 +19,7 @@ export default async function ReturnSlip({
       <div className="print:hidden">
         <PrintReceipt />
       </div>
-      <b className="text-blue-800">Vistora</b>
+      <b className="text-blue-800">CreoShop</b>
       <h1 style={{ fontSize: "2rem", lineHeight: 1.2 }}>Approved return</h1>
       <p>Order #{id}</p>
       <section className="border-y py-5">

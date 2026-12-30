@@ -80,6 +80,8 @@ function db() {
  CREATE TABLE IF NOT EXISTS reviewReports(review INTEGER,email TEXT,reason TEXT,PRIMARY KEY(review,email));
  CREATE TABLE IF NOT EXISTS variants(submission INTEGER PRIMARY KEY,base TEXT NOT NULL,label TEXT NOT NULL,sku INTEGER UNIQUE);
  CREATE TABLE IF NOT EXISTS listings(sku INTEGER PRIMARY KEY,seller TEXT NOT NULL,name TEXT NOT NULL,category TEXT NOT NULL,description TEXT NOT NULL,image BLOB NOT NULL);
+ CREATE TABLE IF NOT EXISTS seedExpansion(version INTEGER PRIMARY KEY,legacyCount INTEGER NOT NULL);
+ INSERT OR IGNORE INTO seedExpansion SELECT 1,CASE WHEN min(sku)=5 THEN max(sku)-4 ELSE 0 END FROM listings;
  CREATE TABLE IF NOT EXISTS thresholds(seller TEXT,sku INTEGER,level INTEGER NOT NULL,PRIMARY KEY(seller,sku));
  CREATE TABLE IF NOT EXISTS offers(seller TEXT,sku INTEGER,price INTEGER,stock INTEGER,PRIMARY KEY(seller,sku));
  CREATE TABLE IF NOT EXISTS offerHistory(
@@ -1283,9 +1285,9 @@ function catalogItems() {
       "SELECT EXISTS(SELECT 1 FROM videos v WHERE v.sku=listings.sku) AS video, EXISTS(SELECT 1 FROM galleries g WHERE g.sku=listings.sku) AS gallery,name,description,category,label,brand,kind,colour,warranty,specifications,min(sku) OVER (PARTITION BY seller,category,base COLLATE NOCASE) AS family FROM listings LEFT JOIN variants USING(sku) LEFT JOIN productDetails USING(sku) ORDER BY sku",
     )
     .all();
-  return [
-    ...products.map((product) => ({ ...product, gallery: false, video: false, family: "", option: "" })),
-    ...listings.map((row) => ({
+  const seeds = products.map((product, sourceImage) => ({ ...product, sourceImage, gallery: false, video: false, family: "", option: "" }));
+  const merchants = listings.map((row) => ({
+      sourceImage: null,
       ...detailsFor(row),
       gallery: !!row.gallery,
       video: !!row.video,
@@ -1297,8 +1299,25 @@ function catalogItems() {
       price: 0,
       rating: 0,
       reviews: 0,
-    })),
+    }));
+  // Preserve existing order lines, offers and links for sellers published before the expansion.
+  const offset = legacyCount();
+  return [
+    ...seeds.slice(0, 5),
+    ...merchants.slice(0, offset),
+    ...seeds.slice(5),
+    ...merchants.slice(offset),
   ];
+}
+
+function legacyCount() {
+  return Number(db().prepare("SELECT legacyCount FROM seedExpansion WHERE version=1").get()?.legacyCount ?? 0);
+}
+
+function builtinIndex(sku: number) {
+  if (sku < 5) return sku;
+  const index = sku - legacyCount();
+  return index < 5 ? -1 : index;
 }
 
 async function safePhoto(file: File) {
@@ -1607,8 +1626,8 @@ export async function sendCode() {
   try {
     await deliver(
       email,
-      "Verify your Vistora email",
-      "Your Vistora verification code is " +
+      "Verify your CreoShop email",
+      "Your CreoShop verification code is " +
         code +
         ". It expires in 10 minutes. Enter it only in the browser where you requested it.",
     );
@@ -1705,7 +1724,7 @@ export async function requestReset(input: string) {
     try {
       await deliver(
         email,
-        "Reset your Vistora password",
+        "Reset your CreoShop password",
         "Password reset code: " +
           code +
           ". It expires in 15 minutes. If you did not request a reset, ignore this email.",
@@ -2708,7 +2727,7 @@ export async function bookPickup(
         ref,
         slot,
         weight,
-        connected ? "Courier request" : "Vistora demo courier",
+        connected ? "Courier request" : "CreoShop demo courier",
         stamp(),
         id,
         seller,
@@ -3104,7 +3123,8 @@ export async function operations() {
     storeOrders: fulfillmentOrders("__store__").filter(
       (o) => o.stage === 3 && o.lines.some((l) => l.request),
     ),
-    warehouse: products.map((p, sku) => {
+    warehouse: products.map((p, index) => {
+      const sku = index < 5 ? index : index + legacyCount();
       const offer = store
         .prepare(
           "SELECT price,stock FROM offers WHERE seller='__store__' AND sku=?",
@@ -3265,7 +3285,7 @@ export async function manageStore(action: string, data: FormData) {
             ).changes
         )
           return "Stock changed. Refresh the dashboard.";
-      } else if (!products[sku] || field("oldStock") !== "new")
+      } else if (!products[builtinIndex(sku)] || field("oldStock") !== "new")
         return "Refresh store inventory.";
       else
         store

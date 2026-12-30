@@ -1,7 +1,7 @@
 import "./style.css";
 export const metadata = {
-  title: "Vistora | Everyday essentials",
-  description: "Explore technology, fashion and home essentials at Vistora.",
+  title: "CreoShop | Everyday essentials",
+  description: "Explore technology, fashion and home essentials at CreoShop.",
 };
 export default function Layout({ children }: { children: React.ReactNode }) {
   return (

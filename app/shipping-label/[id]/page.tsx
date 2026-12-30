@@ -3,7 +3,7 @@ import { packingSlip } from "../../orders";
 import { PrintReceipt } from "../../receipt/print";
 
 export const metadata = {
-  title: "Shipping label | Vistora",
+  title: "Shipping label | CreoShop",
   robots: { index: false, follow: false },
 };
 
@@ -23,7 +23,7 @@ export default async function ShippingLabel({
       </div>
       <section className="shipping-label">
         <header className="flex justify-between border-b-2 border-black pb-4">
-          <b>Vistora</b>
+          <b>CreoShop</b>
           <b>Demo shipment</b>
         </header>
         <div className="space-y-2 my-6">

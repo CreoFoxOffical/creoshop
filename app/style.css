@@ -42,11 +42,12 @@ header {
   font-weight: 750;
   letter-spacing: -1.7px;
 }
-i {
-  background: linear-gradient(65deg, #214ce6 48%, #589cff 49%);
-  width: 36px;
-  height: 31px;
-  clip-path: polygon(0 0, 31% 0, 49% 58%, 69% 0, 100% 0, 63% 100%, 37% 100%);
+.brand i {
+  width: 30px;
+  height: 30px;
+  border-radius: 50%;
+  background: conic-gradient(from 45deg, transparent 90deg, #2049d2 90deg, #549fff 270deg, #2049d2);
+  mask: radial-gradient(circle, transparent 36%, #000 39%);
 }
 form {
   margin: auto;
@@ -193,6 +194,33 @@ p {
 .heading {
   justify-content: space-between;
   margin: 36px 0 20px;
+}
+.catalog-heading, .catalog-tools, .sort-control {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 12px;
+}
+.catalog-tools {
+  margin-left: auto;
+  gap: 20px;
+}
+.sort-control {
+  border: 1px solid #dbe0ea;
+  border-radius: 12px;
+  padding: 9px 12px;
+  background: #fff;
+  font-size: 14px;
+  color: #596272;
+}
+.sort-control select {
+  font-weight: 600;
+  color: #15223a;
+}
+.sort-control:focus-within { outline: 2px solid #2962df; }
+@media (max-width: 660px) {
+  .catalog-tools {width: 100%; justify-content: space-between; gap: 8px;}
+  .sort-control {padding: 8px 10px; gap: 6px;}
 }
 .heading button {
   color: #215acb;
